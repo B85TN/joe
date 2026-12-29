@@ -1,0 +1,5 @@
+{
+  "name":"JOE Career Companion","short_name":"JOE",
+  "start_url":"./","display":"standalone","theme_color":"#103e39","background_color":"#f5f6ef",
+  "icons":[{"src":"192.png","type":"image/png","sizes":"192x192"},{"src":"512.png","type":"image/png","sizes":"512x512"}]
+}
