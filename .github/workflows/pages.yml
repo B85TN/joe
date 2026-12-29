@@ -1,0 +1,39 @@
+name: Publish JOE
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    # 01:17 UTC = 06:47 in India
+    - cron: '17 1 * * *'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Collect job notices
+        run: python3 collect.py
+      - name: Prepare site
+        run: |
+          mkdir public
+          cp index.html style.css app.js questions.js app.webmanifest sw.js 192.png 512.png leads.json public/
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: public
+      - id: deployment
+        uses: actions/deploy-pages@v4
