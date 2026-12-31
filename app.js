@@ -11,7 +11,7 @@ const checks = {
   open:'Confirmed open'
 }
 const stages = ['Saved','Applied','Interview','Offer','Rejected','Closed']
-const tabs = ['Home','Jobs','Tracker','Practice','Me']
+const tabs = ['Home','Jobs','Tracker','Practice','Health','Me']
 const topics = ['HPLC','Reading a chromatogram','Validation and assay','Calculations','UV-Vis and TLC','Spectroscopy','Polarimetry and titrations','Quality assurance','Documentation','Industry','HR round']
 const cards = [...questions,
   ['Tell me about yourself.','About 45 seconds: your degree and specialisation, your HPLC project and what you did yourself, your industrial training as an observer, then why you want this role.'],
@@ -77,6 +77,7 @@ function checkPosition(p,post){
   else if(!p.cities.length) ask.push('Which city is the job in?')
   else if(!p.cities.some(c=>data.cities.includes(c))) fail.push('Outside your cities')
   if(post.temporary==='title') fail.push('Internship or apprenticeship')
+  if(post.shift) ask.push('Is a fixed day shift possible? The notice mentions night or rotating shifts.')
   return {p,fail,ask}
 }
 function judge(post){
@@ -95,11 +96,12 @@ function judge(post){
   return {level,why,best,rows,other}
 }
 const advice = {'Good match':'Worth applying.','Check first':'Call or email first.','Other role':'Only if you want to widen your search.','Not for you':'Skip this one.','Date over':'Too late for this one.'}
+const adviceFor = (post,j) => post.official&&j.level==='Check first'?'Open the posting and check the years of experience.':advice[j.level]
 const lead = j => ['Other role'].includes(j.level)?j.other:j.best||j.rows[0]
 const when = post => {
   if(!post.start) return post.deadline?`Apply by ${niceDate(post.deadline)}`:''
   const gap=dayGap(post.start), range=niceDate(post.start)+(post.end>post.start?` to ${niceDate(post.end)}`:'')
-  return range+(gap>1?` (in ${gap} days)`:gap===1?' (tomorrow)':post.end>=today()?' (today)':'')
+  return range+(gap>1?` (in ${gap} days)`:gap===1?' (tomorrow)':post.end>today()?` (open now, ${dayGap(post.end)} more day${dayGap(post.end)===1?'':'s'})`:post.end===today()?' (last day today)':'')
 }
 
 /* Resumes are stored only on this device, in IndexedDB */
@@ -165,18 +167,20 @@ const views=['For you','Walk-ins','Other lab roles','Not for you','Job portals']
 let judged=[]
 const isSaved = post => data.jobs.some(j=>j.url&&canonical(j.url)===canonical(post.url))
 function visible(name){
-  if(name==='For you') return judged.filter(x=>['Good match','Check first'].includes(x.j.level)).sort((a,b)=>(a.j.level==='Check first')-(b.j.level==='Check first')||b.post.published-a.post.published)
+  /* Good matches first, then notices that clearly accept freshers, then the unknown ones */
+  const order=x=>x.j.level==='Good match'?0:x.j.best.p.min===0?1:2
+  if(name==='For you') return judged.filter(x=>['Good match','Check first'].includes(x.j.level)).sort((a,b)=>order(a)-order(b)||b.post.published-a.post.published)
   if(name==='Walk-ins') return judged.filter(x=>x.post.kind==='Walk-in'&&x.post.start&&x.j.level!=='Date over'&&(x.j.best||x.j.other)).sort((a,b)=>a.post.start.localeCompare(b.post.start))
   if(name==='Other lab roles') return judged.filter(x=>x.j.level==='Other role')
   return judged.filter(x=>x.j.level==='Not for you'&&x.j.best)
 }
 function noticeCard({post,j,i}){
   const best=lead(j)
-  return `<article>${tag(j.level)} ${post.kind==='Walk-in'?'<span class="tag warn">Walk-in</span>':''} ${lastSeen&&post.published>lastSeen?'<span class="tag">New</span>':''}
+  return `<article>${tag(j.level)} ${post.kind==='Walk-in'?'<span class="tag warn">Walk-in</span>':''} ${post.official?'<span class="tag">Company site</span>':''} ${lastSeen&&post.published>lastSeen?'<span class="tag">New</span>':''}
     <h3>${esc(post.company||post.title)}</h3>
     ${post.company?`<small>${esc(post.title)}</small>`:''}
     ${when(post)?`<p><b>${esc(when(post))}</b> ${esc(post.time)}</p>`:''}
-    <p><b>${advice[j.level]}</b> ${esc(j.why)}</p>
+    <p><b>${adviceFor(post,j)}</b> ${esc(j.why)}</p>
     ${best&&['Good match','Check first','Other role'].includes(j.level)?`<p>Use: <b>${resumeFor(best.p.role)}</b></p>`:''}
     <div class="row">${act('detail','See details',i,'primary')}${isSaved(post)?act('tab','In tracker','Tracker'):act('saveNotice','Save',i)}</div></article>`
 }
@@ -188,7 +192,8 @@ function detailHtml(post,index){
   const facts=[['When',when(post)],['Time',post.time],[walkIn?'Venue':'Address',place],['Job city',best?.p.cities.join(', ')||best?.p.away||'Not stated'],['Contact',null]]
   return `<div class="row">${tag(j.level)}<button type="button" data-act="close" style="margin-left:auto">Close</button></div>
     <h2>${esc(post.company||post.title)}</h2><small>${esc(post.title)}</small>
-    <p class="note"><b>${advice[j.level]}</b> ${esc(j.why)}</p>
+    <p class="note"><b>${adviceFor(post,j)}</b> ${esc(j.why)}</p>
+    ${post.official?`<p>This link goes to the company's own posting, found through the career-ops job map. It may have closed.</p><div class="row">${external(post.url,'Open company posting &#8599;','primary')}</div>`:''}
     ${post.agency?'<p class="note">Posted by a consultancy or training institute, not the employer. Ask for the company name before you go, and never pay for a job or an interview.</p>':''}
     <dl>${facts.filter(f=>f[1]).map(([k,v])=>`<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}${contact?`<dt>Contact</dt><dd class="row">${contact}</dd>`:''}</dl>
     <h3>Jobs in this notice</h3>
@@ -199,7 +204,7 @@ function detailHtml(post,index){
     ${walkIn?`<h3>Take with you</h3><ul><li>3 printed copies of your ${resume}</li><li>M.Pharm and B.Pharm certificates and mark sheets: originals and copies</li><li>Photo ID original and copy, 4 passport photos</li><li>Your project summary, a pen and a calculator</li>
       ${extra.map(d=>`<li>Notice asks for: ${esc(d)}${/increment|salary|pay ?slip|reliev|experience|offer/i.test(d)?' <small>(for experienced people; freshers will not have this)</small>':''}</li>`).join('')}</ul>`:''}
     <h3>Ask before you ${walkIn?'travel':'apply'}</h3><ul>${(best&&!best.fail.filter(f=>f!==otherRole).length?best.ask:[]).map(a=>`<li>${esc(a)}</li>`).join('')}
-      <li>Is it a fixed day shift?${post.shift?' <b>This notice mentions night or rotating shifts.</b>':''}</li>
+      ${post.shift&&best&&!best.fail.length?'':`<li>Is it a fixed day shift?${post.shift?' <b>This notice mentions night or rotating shifts.</b>':''}</li>`}
       <li>Is it permanent, on company payroll?${post.temporary?' <b>This notice mentions contract, intern or apprentice terms.</b>':''}</li>
       <li>Is there a bond?${post.bond?' <b>This notice mentions one.</b>':''}</li></ul>
     ${topicFor[role]?`<div class="row">${act('topic',`Practise: ${topicFor[role]}`,topicFor[role])}</div>`:''}
@@ -351,14 +356,154 @@ function me(){
     <h2>Reminders and backup</h2><article><p>JOE cannot send notifications, so set a daily calendar reminder to open it.</p>
     <div class="row">${external(calendar({text:'Open JOE and check jobs',start:addDays(today(),1),details:location.origin+location.pathname,daily:true}),'Remind me daily at 8 AM')}
     ${external(whatsapp(`My job search: ${sent} applied, ${interviews} interviews, ${Object.values(data.known).filter(Boolean).length} practice questions known.`),'Share my progress')}</div>
-    <p>Clearing browser data deletes your tracker. Save a backup sometimes.</p>
+    <p>Clearing browser data deletes your tracker. Save a backup sometimes. Health records are not in this backup.</p>
     <div class="row">${act('backup','Save backup')}<label>Restore backup<input type="file" accept="application/json,.json" data-restore></label></div></article>`
+}
+
+/* Health: stored apart from job data, never shared and never part of the job backup */
+const healthKey='joe-health-v1'
+const moods=['Not set','Great','Good','Okay','Low','Stressed']
+const symptomNames=['Cramps','Headache','Tired','Bloating','Back pain','Acne','Mood swings']
+/* Approximate kcal for one usual portion; every value can be changed when adding */
+const foods={'Idli (1)':60,'Plain dosa (1)':150,'Masala dosa (1)':330,'Pesarattu (1)':150,'Vada (1)':135,'Upma (1 bowl)':250,'Poha (1 plate)':250,'Puri (1)':100,'Chapati (1)':110,'Plain paratha (1)':200,'Aloo paratha (1)':290,'Bread (1 slice)':75,'Cooked rice (1 cup)':200,'Curd rice (1 cup)':210,'Pulihora or lemon rice (1 cup)':280,'Veg biryani (1 plate)':450,'Chicken biryani (1 plate)':550,'Dal (1 cup)':180,'Sambar (1 cup)':130,'Rasam (1 cup)':50,'Vegetable curry (1 cup)':150,'Paneer curry (1 cup)':350,'Chicken curry (1 cup)':280,'Fish curry (1 cup)':230,'Boiled egg (1)':75,'Omelette (2 eggs)':190,'Curd (1 cup)':130,'Milk (1 glass)':130,'Buttermilk (1 glass)':40,'Tea with milk and sugar (1 cup)':70,'Coffee with milk and sugar (1 cup)':80,'Banana (1)':105,'Apple (1)':95,'Orange (1)':60,'Guava (1)':40,'Papaya (1 cup)':60,'Mango (1 cup)':100,'Peanuts (1 handful)':170,'Almonds (10)':70,'Biscuits (2)':90,'Samosa (1)':260,'Instant noodles (1 pack)':310,'Chips (small pack)':160,'Ice cream (1 scoop)':140,'Gulab jamun (1)':150,'Soft drink (300 ml)':130,'Ghee (1 teaspoon)':45}
+let health={periods:[],usual:28,target:'',days:{}}, healthBlocked=''
+try {
+  const stored=localStorage.getItem(healthKey)
+  if(stored)health={...health,...JSON.parse(stored)}
+} catch(error) { healthBlocked=error.message }
+function saveHealth(next){
+  if(healthBlocked){alert('Health records could not be read, so nothing was changed: '+healthBlocked);return false}
+  try { localStorage.setItem(healthKey,JSON.stringify(next)) }
+  catch(error) { alert('Not saved: '+error.message); return false }
+  health=next
+  return true
+}
+let healthView='Period', healthDay=today()
+const between=(a,b)=>Math.round((Date.parse(b)-Date.parse(a))/86400000)
+const plural=(n,word)=>`${n} ${word}${n===1?'':'s'}`
+const dayLog=date=>({foods:[],water:0,sleep:'',move:'',mood:'Not set',symptoms:[],note:'',...health.days[date]})
+const calories=date=>dayLog(date).foods.reduce((sum,f)=>sum+f.kcal,0)
+function cycleInfo(){
+  const list=[...health.periods].sort((a,b)=>a.start.localeCompare(b.start)), last=list.at(-1)
+  const gaps=list.slice(1).map((p,i)=>between(list[i].start,p.start))
+  /* Very long gaps usually mean a period was not logged, so they do not move the estimate */
+  const used=gaps.filter(n=>n>=15&&n<=90).slice(-6)
+  const length=used.length?Math.round(used.reduce((a,b)=>a+b,0)/used.length):health.usual
+  const spread=used.length>1?Math.min(7,Math.max(2,Math.ceil((Math.max(...used)-Math.min(...used))/2))):4
+  if(!last)return {list,gaps,used,length}
+  const day=between(last.start,today())+1, active=!last.end&&day<=14
+  const notes=[]
+  if(gaps.slice(-6).some(n=>n<21||n>35))notes.push('A recent gap between periods was shorter than 21 or longer than 35 days.')
+  if(list.slice(-6).some(p=>p.end&&between(p.start,p.end)+1>7)||active&&day>7)notes.push('A period lasted more than 7 days.')
+  if(day>90)notes.push('No period is recorded for more than 90 days.')
+  return {list,gaps,used,length,last,day,active,notes,from:addDays(last.start,length-spread),to:addDays(last.start,length+spread)}
+}
+function periodView(){
+  const c=cycleInfo()
+  let status='<p>Add the first day of your last period to begin.</p>'
+  if(c.last){
+    const late=between(c.to,today()), clash=data.jobs.filter(j=>j.stage!=='Closed'&&j.date>=today()&&j.date>=c.from&&j.date<=c.to)
+    status=`<h3>${c.active?`Period day ${c.day}`:`Day ${c.day} of your cycle`}</h3>
+      <p>${late>0?`Your period is ${plural(late,'day')} past the expected dates.`:`Next period likely between <b>${niceDate(c.from)}</b> and <b>${niceDate(c.to)}</b>.`}</p>
+      <p><small>${c.used.length?`Based on ${plural(c.used.length,'recorded cycle')}, average ${c.length} days.`:`Based on a ${c.length}-day cycle until you record more.`} This is only an estimate. Do not use it to avoid or plan pregnancy.</small></p>
+      ${clash.map(j=>`<p class="note">${esc(j.company)} on ${niceDate(j.date)} falls in these dates. Pack what you need.</p>`).join('')}
+      ${c.notes.length?`<p class="note">${c.notes.join(' ')} It is worth talking to a doctor, and sooner if you have severe pain, very heavy bleeding or bleeding between periods.</p>`:''}`
+  }
+  return `<article>${status}<div class="row">${c.active?act('periodEnd','Period ended today','','primary'):act('periodStart','Period started today','','primary')}</div></article>
+    <article><h3>Add or correct dates</h3><label>First day<input type="date" id="pStart" max="${today()}"></label><label>Last day, if finished<input type="date" id="pEnd" max="${today()}"></label>${act('periodAdd','Save dates')}
+      <label>My usual cycle length in days<input type="number" min="15" max="90" data-health="usual" value="${esc(health.usual)}"></label></article>
+    ${c.list.length?`<article><h3>History</h3>${c.list.map((p,i)=>`<div class="jobrow row"><span>${niceDate(p.start)} ${p.start.slice(0,4)}${p.end?`, ${plural(between(p.start,p.end)+1,'day')}`:''}${c.gaps[i]?` <small>Next came after ${c.gaps[i]} days</small>`:''}</span>${act('periodRemove','Delete',p.start)}</div>`).reverse().join('')}</article>`:''}`
+}
+const dayPicker=()=>`<label>Day<input type="date" data-health="day" max="${today()}" value="${healthDay}"></label>`
+const lastWeek=()=>Array.from({length:7},(_,i)=>addDays(today(),-i))
+function foodView(){
+  const log=dayLog(healthDay), total=calories(healthDay), target=Number(health.target)||0, logged=lastWeek().filter(d=>dayLog(d).foods.length)
+  return `<article>${dayPicker()}<h3>${total} kcal${target?` of ${target}`:''}</h3>${target?`<progress max="${target}" value="${Math.min(total,target)}"></progress>`:''}
+      ${log.foods.map((f,i)=>`<div class="jobrow row"><span>${esc(f.name)} <small>${f.kcal} kcal</small></span>${act('foodRemove','Remove',i)}</div>`).join('')||'<p>Nothing added for this day.</p>'}</article>
+    <article><h3>Add food</h3><label>Food<input id="foodName" list="foodList" maxlength="60" placeholder="Type or choose" data-health="food"></label><datalist id="foodList">${Object.keys(foods).map(n=>`<option value="${esc(n)}">`).join('')}</datalist>
+      <label>Portions<input id="foodCount" type="number" min="0.25" max="20" step="0.25" value="1"></label><label>Calories in one portion<input id="foodKcal" type="number" min="0" max="3000"></label>${act('foodAdd','Add','','primary')}
+      <p><small>Values are rough. Oil, portion size and recipe change them, so correct any number.</small></p></article>
+    <article><h3>Last 7 days</h3>${logged.length?`${logged.map(d=>`<p>${niceDate(d)}: <b>${calories(d)}</b> kcal</p>`).join('')}<p>Average on days you logged: <b>${Math.round(logged.reduce((s,d)=>s+calories(d),0)/logged.length)}</b> kcal</p>`:'<p>No food recorded yet.</p>'}
+      <label>Daily calorie goal, optional<input type="number" min="0" max="6000" data-health="target" value="${esc(health.target)}"></label>
+      ${target&&target<1200?'<p class="note">That is low for most adults. Please check it with a doctor or dietitian first.</p>':'<p><small>JOE does not suggest a goal. A doctor or dietitian can help you choose one.</small></p>'}</article>`
+}
+function dailyView(){
+  const log=dayLog(healthDay), week=lastWeek().map(dayLog)
+  const average=(field,unit)=>{const v=week.map(d=>Number(d[field])).filter(Boolean);return v.length?`${(v.reduce((a,b)=>a+b,0)/v.length).toFixed(1)} ${unit}`:'not recorded'}
+  return `<article>${dayPicker()}<h3>Water: ${log.water} ${log.water===1?'glass':'glasses'}</h3><div class="row">${act('water','Add a glass',1,'primary')}${act('water','Remove one',-1)}</div>
+      <label>Sleep in hours<input type="number" min="0" max="24" step="0.5" data-health="sleep" value="${esc(log.sleep)}"></label>
+      <label>Walking or exercise in minutes<input type="number" min="0" max="600" data-health="move" value="${esc(log.move)}"></label>
+      <label>Mood<select data-health="mood">${options(moods,log.mood)}</select></label>
+      <h3>How do you feel?</h3>${symptomNames.map(s=>`<label><input type="checkbox" data-health="symptom" value="${s}" ${log.symptoms.includes(s)?'checked':''}>${s}</label>`).join('')}
+      <label>Private note<textarea rows="2" maxlength="500" data-health="note">${esc(log.note)}</textarea></label></article>
+    <article><h3>Last 7 days, average</h3><p>Water: ${average('water','glasses')}</p><p>Sleep: ${average('sleep','hours')}</p><p>Exercise: ${average('move','minutes')}</p></article>`
+}
+function healthTab(){
+  const show={Period:periodView,Food:foodView,Daily:dailyView}
+  return `<h2>My health</h2><div class="chips">${Object.keys(show).map(v=>`<button data-act="healthView" data-arg="${v}" aria-pressed="${v===healthView}">${v}</button>`).join('')}</div>
+    <div class="grid">${show[healthView]()}</div>
+    <details><summary>Privacy and backup</summary><p>These records stay in this browser on this phone. JOE does not send them anywhere, and they are not in the job backup or your progress message. Anyone who can unlock this phone can open them.</p>
+    <div class="row">${act('healthBackup','Save health backup')}${act('healthClear','Delete all health records')}</div><label>Restore health backup<input type="file" accept="application/json,.json" data-health="restore"></label></details>`
+}
+const isDay=v=>/^\d{4}-\d{2}-\d{2}$/.test(v)&&!Number.isNaN(Date.parse(v))
+function addPeriod(start,end=''){
+  if(!isDay(start)||start>today())return toast('Choose a first day that is not in the future.')
+  if(end&&(!isDay(end)||end<start||end>today()||between(start,end)>30))return toast('Check the last day.')
+  const others=health.periods.filter(p=>p.start!==start)
+  if(others.some(p=>Math.abs(between(p.start,start))<10||start<=p.end&&(end||start)>=p.start))return toast('This is too close to another recorded period. Delete that one first if it is wrong.')
+  if(saveHealth({...health,periods:[...others,{start,end}]})){render();toast('Saved on this phone.')}
+}
+const editDay=(fields,date=healthDay)=>saveHealth({...health,days:{...health.days,[date]:{...dayLog(date),...fields}}})
+const bounded=(value,max)=>value===''?'':Math.min(max,Math.max(0,Number(value)||0))
+async function healthChange(input){
+  const field=input.dataset.health, value=input.value
+  if(field==='food'){if(foods[value]!==undefined)$('#foodKcal').value=foods[value];return}
+  if(field==='day')healthDay=isDay(value)&&value<=today()?value:today()
+  else if(field==='usual')saveHealth({...health,usual:Math.min(90,Math.max(15,Math.round(Number(value))||28))})
+  else if(field==='target')saveHealth({...health,target:bounded(value,6000)||''})
+  else if(field==='sleep')editDay({sleep:bounded(value,24)})
+  else if(field==='move')editDay({move:bounded(value,600)})
+  else if(field==='mood')editDay({mood:value})
+  else if(field==='note')editDay({note:value})
+  else if(field==='symptom')editDay({symptoms:symptomNames.filter(s=>s===value?input.checked:dayLog(healthDay).symptoms.includes(s))})
+  else if(field==='restore'&&input.files[0])return restoreHealth(input.files[0])
+  render()
+}
+async function restoreHealth(file){
+  try {
+    const next=JSON.parse(await file.text())
+    if(next.type!=='joe-health'||!Array.isArray(next.periods)||!next.periods.every(p=>isDay(p.start)&&(!p.end||isDay(p.end)))||typeof next.days!=='object'||!next.days)throw new Error('This is not a JOE health backup')
+    if(!confirm('Replace the health records on this phone with this backup?'))return
+    const days={}
+    for(const [date,d] of Object.entries(next.days)) if(isDay(date))days[date]={foods:(Array.isArray(d.foods)?d.foods:[]).map(f=>({name:String(f.name).slice(0,60),kcal:Math.round(Number(f.kcal))||0})),water:Number(d.water)||0,sleep:bounded(d.sleep??'',24),move:bounded(d.move??'',600),mood:moods.includes(d.mood)?d.mood:'Not set',symptoms:symptomNames.filter(s=>d.symptoms?.includes(s)),note:String(d.note??'').slice(0,500)}
+    if(saveHealth({periods:next.periods.map(p=>({start:p.start,end:p.end||''})),usual:Number(next.usual)||28,target:Number(next.target)||'',days})){render();toast('Health backup restored.')}
+  } catch(error) { toast('Not restored: '+error.message) }
+}
+const healthActions={
+  healthView:v=>{healthView=v;render()},
+  periodStart:()=>addPeriod(today()),
+  periodAdd:()=>addPeriod($('#pStart').value,$('#pEnd').value),
+  periodEnd:()=>{const last=cycleInfo().last;if(saveHealth({...health,periods:health.periods.map(p=>p.start===last.start?{...p,end:today()}:p)}))render()},
+  periodRemove:start=>{if(confirm('Delete this period record?')&&saveHealth({...health,periods:health.periods.filter(p=>p.start!==start)}))render()},
+  foodAdd:()=>{
+    const name=$('#foodName').value.trim(), count=Number($('#foodCount').value), kcal=$('#foodKcal').value
+    if(!name||kcal===''||!(count>0&&count<=20)||!(Number(kcal)>=0&&Number(kcal)<=3000))return toast('Enter a food, portions and calories.')
+    if(editDay({foods:[...dayLog(healthDay).foods,{name:count===1?name:`${name} x ${count}`,kcal:Math.round(count*Number(kcal))}]}))render()
+  },
+  foodRemove:i=>{if(editDay({foods:dayLog(healthDay).foods.filter((_,n)=>n!==Number(i))}))render()},
+  water:n=>{if(editDay({water:Math.min(30,Math.max(0,dayLog(healthDay).water+Number(n)))}))render()},
+  healthBackup:()=>openFile(new File([JSON.stringify({type:'joe-health',...health})],`JOE-health-${today()}.json`,{type:'application/json'})),
+  healthClear:()=>{
+    if(!confirm('Delete all period, food and daily records from this phone? This cannot be undone.'))return
+    localStorage.removeItem(healthKey)
+    health={periods:[],usual:28,target:'',days:{}};healthBlocked='';render();toast('Health records deleted.')
+  }
 }
 
 let tab='Home'
 function render(){
   $('nav').innerHTML=tabs.map(t=>`<button data-act="tab" data-arg="${t}" aria-current="${t===tab}">${t}</button>`).join('')
-  $('main').innerHTML=({Home:home,Jobs:jobs,Tracker:tracker,Practice:practice,Me:me})[tab]()
+  $('main').innerHTML=({Home:home,Jobs:jobs,Tracker:tracker,Practice:practice,Health:healthTab,Me:me})[tab]()
 }
 
 /* Forms */
@@ -431,6 +576,7 @@ function learn(i,known){
   if(save({...data,known:{...data.known,[i]:known},question:next??i}))render()
 }
 const actions={
+  ...healthActions,
   tab:t=>{for(const d of [editor,$('#detail')])if(d.open)d.close();if(t==='Jobs'&&feed)save({...data,seen:Date.now()/1000});tab=t;render();scrollTo(0,0)},
   view:v=>{tab='Jobs';view=v;render()},
   detail:i=>showDetail(detailHtml(feed.posts[i],i)),
@@ -470,6 +616,7 @@ async function restore(file){
   } catch(error) { toast('Not restored: '+error.message) }
 }
 $('main').onchange=async e=>{
+  if(e.target.dataset.health)return healthChange(e.target)
   const {name,value,dataset,files,checked}=e.target
   if(name==='filter')filter=value
   else if(name==='portalRole')portalRole=value

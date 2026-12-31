@@ -8,8 +8,9 @@ from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from html import unescape
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 SOURCES = {
     "pharmawisdom.co.in": ["/feed/", "/feed/?paged=2", "/feed/?paged=3"],
@@ -20,6 +21,26 @@ SOURCES = {
 }
 CONTENT = "{http://purl.org/rss/1.0/modules/content/}encoded"
 I = re.I
+
+# Public job map: https://career-ops.org/docs/introduction/guides/use-the-career-ops-map-in-your-ai-agent
+MAP_NAME = "career-ops job map"
+MAP_URL = "https://mcp.career-ops.org/mcp"
+MAP_LIMIT = 10
+MAP_WORDS = ["pharmacovigilance", "drug safety", "patient safety", "regulatory affairs", "clinical data", "analytical"]
+MAP_EMPLOYERS = ["Reddy's", "Aurobindo", "Hetero", "Divi's", "Laurus", "Gland", "Biocon", "Syngene", "Aragen", "Eurofins"]
+MAP_ROLES = {"Quality Assurance", "Analytical R&D", "Regulatory Affairs", "Pharmacovigilance", "Clinical Data Management"}
+MAP_FIRST = re.compile(r"\b(?:associate|trainee|junior|jr|officer|executive|analyst|graduate)\b", I)
+MAP_SKIP = re.compile(
+    r"\b(?:senior|sr|manager|mgr|lead|leader|head|principal|prin|director|dir|chief|president|vp|expert|ii|iii|iv|"
+    r"engineer|software|developer|programmer|architect|consultant|digital|digitalization|automation|sales|marketing|"
+    r"business|intern|internship|night|trust)\b", I)
+PHARMA_EMPLOYER = re.compile(
+    r"pharma|reddy|aurobindo|hetero|\bdivi|laurus|\bmsn\b|gland|natco|granules|biological|cipla|lupin|zydus|torrent|"
+    r"biocon|syngene|aragen|sai life|piramal|eurofins|thermo|iqvia|\bicon\b|parexel|syneos|fortrea|novartis|sandoz|"
+    r"cadila|amgen|sanofi|pfizer|astrazeneca|\bgsk\b|glaxo|lilly|bristol|novo nordisk|viatris|\bteva\b|baxter|bayer|"
+    r"roche|merck|\bmsd\b|abbvie|takeda|boehringer|accenture|cognizant|indegene|medtronic|danaher|fresenius|perceptive|"
+    r"labcorp|clario|biotech|life ?sciences?|laborator|clinical|therapeutic", I)
+IT_EMPLOYER = re.compile(r"accenture|cognizant", I)
 
 DEPARTMENTS = [(name, re.compile(pattern, I)) for name, pattern in [
     ("Quality Assurance", r"\b(?:ipqa|aqa|qa|q\.a|qms)\b|quality assurance"),
@@ -187,7 +208,7 @@ def unique(rows):
     return list(seen.values())
 
 
-def find_dates(text, published):
+def find_dates(text, published, earlier=2):
     """Return (first, last) ISO dates mentioned, resolving a missing year from the publication date."""
     days = []
     for match in list(DAY_FIRST.finditer(text)) + list(MONTH_FIRST.finditer(text)):
@@ -202,7 +223,7 @@ def find_dates(text, published):
                 value = date(year, month, int(day))
             except ValueError:
                 continue
-            if published - timedelta(days=2) <= value <= published + timedelta(days=120):
+            if published - timedelta(days=earlier) <= value <= published + timedelta(days=120):
                 days.append(value)
     return (min(days).isoformat(), max(days).isoformat()) if days else ("", "")
 
@@ -267,6 +288,18 @@ def describe(title, markup, url, host, published):
         if row["min"] is None and SENIOR.search(words) and not JUNIOR.search(words):
             row.update(min=2, exp="Senior-level title")
 
+    shared = labelled(lines, r"(?:educational )?qualifications?|eligibility|education") if len(blocks) == 1 else ""
+    if DEGREES.search(shared) and len(shared) < 200:
+        for row in rows:
+            if row["pharm"] is None:
+                row.update(pharm=degree_fit(shared), degrees=list(dict.fromkeys(DEGREES.findall(shared)))[:6])
+
+    stated = [line for line in lines if re.match(r"^\W*(?:work |total )?experience\b", line, I) and experience(line)[1]]
+    if len(blocks) == 1 and len(stated) == 1:
+        for row in rows:
+            if not row["exp"]:
+                row["min"], row["exp"] = experience(stated[0])
+
     titled = bool(re.search(r"walk[\s-]?in|virtual interview", title, I))
     walk_in = titled or bool(re.search(r"walk[\s-]?in (?:interview|drive)", text, I))
     job_place = labelled(lines, r"job location|work location")
@@ -282,7 +315,8 @@ def describe(title, markup, url, host, published):
 
     start = end = ""
     if walk_in:
-        start, end = find_dates(title, day)
+        # A drive may have started well before it was reposted, so the title may look further back.
+        start, end = find_dates(title, day, 15)
         if not start:
             dated = [l for l in lines if re.search(r"date|interview|walk", l, I) and not re.search("publish", l, I)]
             start, end = find_dates("\n".join(dated), day)
@@ -330,6 +364,83 @@ def download(url):
             time.sleep(4)
 
 
+def map_card(card):
+    """Turn a job map card into a post, or None when it is senior, unrelated or outside her cities."""
+    title = " ".join(card["title"].split())
+    employer_name = card["employer"]["name"]
+    place = "; ".join(card.get("locations") or [])
+    if MAP_SKIP.search(title) or not PHARMA_EMPLOYER.search(employer_name) or not cities_in(place):
+        return None
+    names = [name for name in departments(title) if name in MAP_ROLES]
+    if not names and re.search(r"\banalytical\b", title, I):
+        names = ["Analytical R&D"]
+    if IT_EMPLOYER.search(employer_name):
+        names = [name for name in names if name not in ("Quality Assurance", "Analytical R&D")]
+    if not names or urlsplit(card["url"]).scheme != "https":
+        return None
+    seen = datetime.fromisoformat(card["first_seen_at"].replace("Z", "+00:00")).timestamp()
+    # The map does not carry experience or degree; read_posting adds them where the employer's site can be read.
+    return dict(
+        title=title, url=card["url"], source=MAP_NAME, official=True, published=seen, company=employer_name,
+        kind="Vacancy", start="", end="", deadline="", time="", venue="", jobPlace=place[:160], documents=[],
+        positions=[dict(role=name, label=title[:100], min=None, exp="", degrees=[], pharm=None, men=False,
+                        place=place[:140], cities=cities_in(place), away="") for name in names],
+        emails=[], phones=[], shift=False, temporary="", bond=False, agency=False)
+
+
+def search_map(arguments):
+    body = json.dumps(dict(jsonrpc="2.0", id=1, method="tools/call",
+                           params=dict(name="search_postings", arguments=arguments))).encode()
+    request = Request(MAP_URL, body, {
+        "Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+        "User-Agent": "JOE-job-helper/1.0 (+https://b85tn.github.io/joe/)"})
+    with urlopen(request, timeout=30) as response:
+        text = response.read(4_000_000).decode("utf-8")
+    if not text.lstrip().startswith("{"):
+        text = [line[5:] for line in text.splitlines() if line.startswith("data:")][-1]
+    return json.loads(text)["result"]["structuredContent"]["results"]
+
+
+def read_posting(post):
+    """Fill in experience and degree from the employer's page. Returns False when the job is gone."""
+    if urlsplit(post["url"]).netloc != "jobs.smartrecruiters.com":
+        return True
+    try:
+        lines = to_lines(download(post["url"]).decode("utf-8", "replace"))
+    except HTTPError as error:
+        return error.code not in (404, 410)
+    except OSError:
+        return True
+    text = "\n".join(lines)
+    if re.search(r"(?:job|position) (?:has|is) (?:expired|no longer|been filled|closed)", text, I):
+        return False
+    minimum, wording = experience(text)
+    for position in post["positions"]:
+        position.update(min=minimum, exp=wording[:80], pharm=degree_fit(text),
+                        degrees=list(dict.fromkeys(DEGREES.findall(text)))[:6])
+    return True
+
+
+def map_posts():
+    searches = [dict(query=f"{words} {city}", countries=["IN"], limit=50)
+                for words in MAP_WORDS for city in ("Hyderabad", "Bengaluru")]
+    searches += [dict(query=city, employers=MAP_EMPLOYERS, limit=50) for city in CITIES]
+    found = {}
+    for arguments in searches:
+        for card in search_map(arguments):
+            post = map_card(card)
+            if post and post["published"] > time.time() - 75 * 86400:
+                found[post["url"]] = post
+        time.sleep(1.5)
+    ranked = sorted(found.values(), key=lambda p: (not MAP_FIRST.search(p["title"]), -p["published"]))
+    chosen = []
+    for post in ranked[:MAP_LIMIT]:
+        if read_posting(post):
+            chosen.append(post)
+        time.sleep(1)
+    return chosen
+
+
 def main():
     posts, sources = {}, []
     oldest = time.time() - 45 * 86400
@@ -347,6 +458,14 @@ def main():
         posts.update(recent)
         sources.append(dict(name=host, count=len(recent), ok=bool(rows)))
         print(host, len(recent), problem)
+    try:
+        company_jobs = map_posts()
+    except (OSError, KeyError, IndexError, TypeError, ValueError) as error:
+        company_jobs = []
+        print(MAP_NAME, error, file=sys.stderr)
+    posts.update((row["url"], row) for row in company_jobs)
+    sources.append(dict(name=MAP_NAME, count=len(company_jobs), ok=bool(company_jobs)))
+    print(MAP_NAME, len(company_jobs))
     if not posts:
         sys.exit("No sources available. Previous snapshot not replaced.")
     snapshot = dict(version=2, checked=datetime.now(timezone.utc).isoformat(), sources=sources,
